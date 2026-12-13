@@ -642,6 +642,92 @@ describe('razorpay verify', () => {
     // Amount comes from our own paise total.
     assert.equal(first.json.payment.amount, 100000)
   })
+
+  test('create-payment rejects stale-tab payment on cancelled order (409 ORDER_NOT_PAYABLE)', async () => {
+    const product = await createProduct({ price: 1000, stock: 5 })
+    const created = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(product._id, 1), paymentMethod: 'razorpay' },
+    })
+    assert.equal(created.status, 201, created.text)
+    const orderId = created.json.order._id
+
+    const cancelled = await apiFetch(`/api/order/${orderId}/cancel`, {
+      method: 'POST',
+      body: {},
+    })
+    assert.equal(cancelled.status, 200, cancelled.text)
+
+    const stored = await orderModel.findById(orderId).lean()
+    assert.equal(stored.orderStatus, 'cancelled')
+    assert.equal(stored.payment.status, 'failed')
+    assert.equal(stored.payment.failureReason, 'order_cancelled')
+
+    const payRes = await apiFetch('/api/payments/razorpay/create', {
+      method: 'POST',
+      body: { orderId },
+    })
+    assert.equal(payRes.status, 409, payRes.text)
+    assert.equal(payRes.json.code, 'ORDER_NOT_PAYABLE')
+  })
+
+  test('create-payment rejects stale-tab payment on expired order (409 ORDER_NOT_PAYABLE)', async () => {
+    const product = await createProduct({ price: 1000, stock: 5 })
+    const created = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(product._id, 1), paymentMethod: 'razorpay' },
+    })
+    assert.equal(created.status, 201, created.text)
+    const orderId = created.json.order._id
+
+    await orderModel.updateOne(
+      { _id: orderId },
+      { $set: { stockReservedAt: new Date(Date.now() - config.STOCK_RESERVATION_TTL_MS - 10_000) } }
+    )
+    await releaseStockNow()
+
+    const stored = await orderModel.findById(orderId).lean()
+    assert.equal(stored.orderStatus, 'cancelled')
+    assert.equal(stored.payment.status, 'failed')
+    assert.equal(stored.payment.failureReason, 'reservation_expired')
+
+    const payRes = await apiFetch('/api/payments/razorpay/create', {
+      method: 'POST',
+      body: { orderId },
+    })
+    assert.equal(payRes.status, 409, payRes.text)
+    assert.equal(payRes.json.code, 'ORDER_NOT_PAYABLE')
+  })
+
+  test('create-payment rejects stale-tab payment on superseded order (409 ORDER_NOT_PAYABLE)', async () => {
+    const productA = await createProduct({ price: 1000, stock: 5 })
+    const productB = await createProduct({ price: 1200, stock: 5 })
+
+    const first = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(productA._id, 1), paymentMethod: 'razorpay' },
+    })
+    assert.equal(first.status, 201, first.text)
+    const firstOrderId = first.json.order._id
+
+    const second = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(productB._id, 1), paymentMethod: 'razorpay' },
+    })
+    assert.equal(second.status, 201, second.text)
+
+    const stored = await orderModel.findById(firstOrderId).lean()
+    assert.equal(stored.orderStatus, 'cancelled')
+    assert.equal(stored.payment.status, 'failed')
+    assert.equal(stored.payment.failureReason, 'order_superseded')
+
+    const payRes = await apiFetch('/api/payments/razorpay/create', {
+      method: 'POST',
+      body: { orderId: firstOrderId },
+    })
+    assert.equal(payRes.status, 409, payRes.text)
+    assert.equal(payRes.json.code, 'ORDER_NOT_PAYABLE')
+  })
 })
 
 /* ========================================================================== */

@@ -302,7 +302,14 @@ const createOrder = async ({
        */
       const claimed = await Order.findOneAndUpdate(
         { _id: open._id, orderStatus: "pending", stockReleasedAt: null },
-        { $set: { orderStatus: "cancelled", stockReleasedAt: new Date() } },
+        {
+          $set: {
+            orderStatus: "cancelled",
+            stockReleasedAt: new Date(),
+            "payment.status": "failed",
+            "payment.failureReason": "order_superseded",
+          },
+        },
         { returnDocument: "after" }
       );
 
@@ -501,6 +508,8 @@ const cancelOrder = async ({ userId, orderId }) => {
       $set: {
         orderStatus: "cancelled",
         stockReleasedAt: new Date(),
+        "payment.status": "failed",
+        "payment.failureReason": "order_cancelled",
       },
     },
     { returnDocument: "after" }

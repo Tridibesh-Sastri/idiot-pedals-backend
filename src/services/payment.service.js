@@ -40,11 +40,16 @@ const createRazorpayPaymentOrder = async ({ orderId, userId }) => {
     throw error;
   }
 
-  // 3. Payment must still be pending
-  if (order.payment.status !== "pending") {
+  // 3. Order and payment must still be pending with an active reservation
+  if (
+    order.payment.status !== "pending" ||
+    order.orderStatus !== "pending" ||
+    order.stockReleasedAt != null
+  ) {
     const error = new Error("This order is not available for payment.");
 
     error.statusCode = 409;
+    error.code = "ORDER_NOT_PAYABLE";
     throw error;
   }
 
