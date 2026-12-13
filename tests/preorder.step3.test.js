@@ -173,8 +173,7 @@ describe("Pre-booking Step 3: createOrder and validators", () => {
 
   test("PREORDER_ENABLED=false rejects out-of-stock pre-orderable product with existing 409 error", async () => {
     const product = await createProduct();
-    const env = { ...process.env };
-    delete env.PREORDER_ENABLED;
+    const env = { ...process.env, PREORDER_ENABLED: "false" };
 
     const serviceUrl = pathToFileURL(path.resolve(here, "../src/services/order.service.js")).href;
     const mongooseUrl = pathToFileURL(path.resolve(here, "../node_modules/mongoose/index.js")).href;

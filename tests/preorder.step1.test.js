@@ -328,8 +328,7 @@ describe("Pre-booking Step 1: product model, admin API, public API", () => {
       console.log(JSON.stringify({ enabled: config.PREORDER_ENABLED, out }));
     `;
 
-    const env = { ...process.env };
-    delete env.PREORDER_ENABLED;
+    const env = { ...process.env, PREORDER_ENABLED: "false" };
 
     const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
       cwd: path.resolve(here, ".."),
