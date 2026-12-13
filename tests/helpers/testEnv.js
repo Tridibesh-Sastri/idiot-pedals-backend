@@ -23,6 +23,8 @@ process.env.NODE_ENV = 'test'
  */
 process.env.COOKIE_SAMESITE = 'strict'
 process.env.FRONTEND_URL = 'http://localhost:3000'
+process.env.EMAIL_NOTIFICATIONS_ENABLED = 'true'
+process.env.PREORDER_ENABLED ??= 'false'
 
 const { installNetworkGuard } = await import('./networkGuard.js')
 const { fakeRazorpay } = await import('./fakeRazorpay.js')
