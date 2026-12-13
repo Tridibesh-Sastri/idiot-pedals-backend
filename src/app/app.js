@@ -321,6 +321,16 @@ app.use((err, req, res, next) => {
         'Unhandled application error'
     )
 
+    const isClientError = statusCode >= 400 && statusCode < 500
+    const safeCode =
+        isClientError &&
+        typeof err.code === 'string' &&
+        /^[A-Z][A-Z0-9_]*$/.test(err.code)
+            ? err.code
+            : undefined
+    const safeProducts =
+        isClientError && Array.isArray(err.products) ? err.products : undefined
+
     /*
      * The request id is always returned so a client report can be correlated
      * with the server-side log line above.
@@ -332,8 +342,8 @@ app.use((err, req, res, next) => {
                 statusCode === 500
                     ? 'Internal server error'
                     : err.message,
-            ...(statusCode !== 500 && err.code ? { code: err.code } : {}),
-            ...(statusCode !== 500 && err.products ? { products: err.products } : {}),
+            ...(safeCode ? { code: safeCode } : {}),
+            ...(safeProducts ? { products: safeProducts } : {}),
             requestId: req.id,
         })
     }
@@ -341,8 +351,8 @@ app.use((err, req, res, next) => {
     return res.status(statusCode).json({
         success: false,
         message: err.message || 'Internal server error',
-        ...(err.code ? { code: err.code } : {}),
-        ...(err.products ? { products: err.products } : {}),
+        ...(safeCode ? { code: safeCode } : {}),
+        ...(safeProducts ? { products: safeProducts } : {}),
         requestId: req.id,
         // Omitted unless explicitly opted in via DEBUG_EXPOSE_STACK.
         ...(exposeStack ? { stack: err.stack } : {}),
