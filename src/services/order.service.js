@@ -9,8 +9,8 @@ import {
 
 import { multiplyMinor, toMajor, toMinor } from "../utils/money.js";
 import {
-    releaseReservedStock,
-    reserveOrderStock,
+    holdOrderInventory,
+    releaseOrderInventory,
 } from "./stock.service.js";
 
 /** Mirrors the order line quantity bounds enforced by the schema. */
@@ -205,12 +205,7 @@ const createOrder = async ({
 
       if (!claimed) continue;
 
-      await releaseReservedStock(
-        (open.items ?? []).map((item) => ({
-          productId: item.productId,
-          quantity: item.quantity,
-        }))
-      );
+      await releaseOrderInventory(claimed);
     }
   }
 
@@ -222,12 +217,13 @@ const createOrder = async ({
   // availability filter. If any line fails, whatever was already reserved in
   // this call is released before the error propagates.
 
-  const reserved = await reserveOrderStock(
-    orderItems.map((item) => ({
+  const reserved = await holdOrderInventory({
+    orderType: "standard",
+    items: orderItems.map((item) => ({
       productId: item.productId,
       quantity: item.quantity,
-    }))
-  );
+    })),
+  });
 
   // --------------------------------------------------
   // 5. Persist the order
@@ -273,7 +269,7 @@ const createOrder = async ({
      * The order did not persist, so the reservation must not be held. Without
      * this the unit would stay reserved until the expiry job ran.
      */
-    await releaseReservedStock(reserved);
+    await releaseOrderInventory({ orderType: "standard", items: reserved });
 
     throw error;
   }
@@ -417,12 +413,7 @@ const cancelOrder = async ({ userId, orderId }) => {
     throw error;
   }
 
-  await releaseReservedStock(
-    (claimed.items ?? []).map((item) => ({
-      productId: item.productId,
-      quantity: item.quantity,
-    }))
-  );
+  await releaseOrderInventory(claimed);
 
   return { order: claimed, alreadyCancelled: false };
 };

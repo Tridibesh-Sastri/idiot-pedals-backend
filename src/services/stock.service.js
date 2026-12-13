@@ -33,6 +33,17 @@ export class InsufficientStockError extends Error {
     }
 }
 
+/** Raised when a pre-order slot cannot be held (limit reached or ineligible). */
+export class PreorderUnavailableError extends Error {
+    constructor(details = {}) {
+        super('One or more items are no longer available for pre-order.')
+        this.name = 'PreorderUnavailableError'
+        this.statusCode = 409
+        this.code = 'PREORDER_UNAVAILABLE'
+        this.details = details
+    }
+}
+
 /**
  * Atomically reserves `quantity` for one product.
  * Returns the updated product, or null when availability is insufficient.
@@ -156,6 +167,163 @@ export const consumeReservedStock = async (items) => {
 }
 
 /**
+ * Atomically holds `quantity` pre-order slots on an eligible out-of-stock
+ * product without touching `stock` or `reservedStock`.
+ */
+export const reservePreorderOne = async (productId, quantity) =>
+    Product.findOneAndUpdate(
+        {
+            _id: productId,
+            status: 'out_of_stock',
+            allowPreorder: true,
+            $or: [
+                { preorderLimit: null },
+                { preorderLimit: { $exists: false } },
+                {
+                    $expr: {
+                        $lte: [
+                            { $add: [{ $ifNull: ['$preorderCount', 0] }, quantity] },
+                            '$preorderLimit',
+                        ],
+                    },
+                },
+            ],
+        },
+        { $inc: { preorderCount: quantity } },
+        { returnDocument: 'after' }
+    ).lean()
+
+/**
+ * Atomically releases `quantity` pre-order slots, clamped at zero so a double
+ * release can never push `preorderCount` negative.
+ */
+export const releasePreorderOne = async (productId, quantity) =>
+    Product.findOneAndUpdate(
+        { _id: productId },
+        [
+            {
+                $set: {
+                    preorderCount: {
+                        $max: [
+                            0,
+                            {
+                                $subtract: [
+                                    { $ifNull: ['$preorderCount', 0] },
+                                    quantity,
+                                ],
+                            },
+                        ],
+                    },
+                },
+            },
+        ],
+        { returnDocument: 'after', updatePipeline: true }
+    ).lean()
+
+/**
+ * Holds pre-order slots for every line, rolling back earlier increments on
+ * failure.
+ */
+export const reservePreorderSlots = async (items) => {
+    const held = []
+
+    for (const item of items) {
+        // eslint-disable-next-line no-await-in-loop
+        const product = await reservePreorderOne(item.productId, item.quantity)
+
+        if (!product) {
+            await releasePreorderSlots(held)
+
+            throw new PreorderUnavailableError({
+                productId: String(item.productId),
+                requested: item.quantity,
+            })
+        }
+
+        held.push({
+            productId: item.productId,
+            quantity: item.quantity,
+        })
+    }
+
+    return held
+}
+
+/** Compensating release for pre-order slots already held. Never throws. */
+export const releasePreorderSlots = async (items) => {
+    for (const item of items) {
+        try {
+            // eslint-disable-next-line no-await-in-loop
+            await releasePreorderOne(item.productId, item.quantity)
+        } catch (error) {
+            logger.error(
+                { err: error, productId: String(item.productId) },
+                'Failed to release pre-order slot'
+            )
+        }
+    }
+}
+
+const toLineItems = (orderOrItems) => {
+    const raw = Array.isArray(orderOrItems)
+        ? orderOrItems
+        : orderOrItems?.items ?? []
+
+    return raw.map((item) => ({
+        productId: item.productId,
+        quantity: item.quantity,
+    }))
+}
+
+const isPaidOrConsumedPreorder = (order) =>
+    order?.orderType === 'preorder' &&
+    (order?.payment?.status === 'paid' ||
+        Boolean(order?.stockConsumedAt) ||
+        ['confirmed', 'fulfilled', 'processing', 'shipped', 'delivered'].includes(
+            order?.orderStatus
+        ))
+
+/**
+ * Order-aware inventory hold. Dispatches on `orderType`:
+ *   - 'preorder' -> increments `preorderCount` (never touches `stock`/`reservedStock`)
+ *   - 'standard' -> reserves physical `reservedStock`
+ */
+export const holdOrderInventory = async ({ orderType = 'standard', items }) => {
+    const lines = toLineItems(items)
+    if (orderType === 'preorder') {
+        return reservePreorderSlots(lines)
+    }
+    return reserveOrderStock(lines)
+}
+
+/**
+ * Order-aware inventory release. Refuses to release a pre-order that is
+ * already paid/consumed (Decision 5).
+ */
+export const releaseOrderInventory = async (order) => {
+    const lines = toLineItems(order)
+    if (order?.orderType === 'preorder') {
+        if (isPaidOrConsumedPreorder(order)) {
+            return
+        }
+        await releasePreorderSlots(lines)
+        return
+    }
+    await releaseReservedStock(lines)
+}
+
+/**
+ * Order-aware inventory consume on payment capture.
+ * Pre-orders keep their slot in `preorderCount` without moving physical stock.
+ */
+export const consumeOrderInventory = async (order) => {
+    if (order?.orderType === 'preorder') {
+        return
+    }
+    await consumeReservedStock(toLineItems(order))
+}
+
+/**
  * Releases reservations for orders that are still awaiting payment after the
  * reservation TTL. Returns the number of orders expired.
  *
@@ -204,12 +372,7 @@ export const releaseExpiredReservations = async ({ now = new Date() } = {}) => {
         if (!claimed) continue
 
         // eslint-disable-next-line no-await-in-loop
-        await releaseReservedStock(
-            claimed.items.map((item) => ({
-                productId: item.productId,
-                quantity: item.quantity,
-            }))
-        )
+        await releaseOrderInventory(claimed)
 
         releasedCount += 1
 
@@ -229,5 +392,12 @@ export default {
     reserveOrderStock,
     releaseReservedStock,
     consumeReservedStock,
+    reservePreorderOne,
+    releasePreorderOne,
+    reservePreorderSlots,
+    releasePreorderSlots,
+    holdOrderInventory,
+    releaseOrderInventory,
+    consumeOrderInventory,
     releaseExpiredReservations,
 }

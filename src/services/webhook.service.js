@@ -12,8 +12,8 @@ import {
   isTerminal,
 } from "../domain/orderStateMachine.js";
 import {
-  consumeReservedStock,
-  releaseReservedStock,
+  consumeOrderInventory,
+  releaseOrderInventory,
 } from "./stock.service.js";
 import { sendAdminOrderEmail, sendAdminRefundAlertEmail } from "./order.email.service.js";
 
@@ -219,7 +219,7 @@ const processPaymentCaptured = async ({
    * `reservedStock` both drop by the ordered quantity.
    */
   if (!order.stockConsumedAt) {
-    await consumeReservedStock(orderStockLines(order));
+    await consumeOrderInventory(order);
     order.stockConsumedAt = new Date();
   }
 
@@ -301,7 +301,7 @@ const processPaymentFailed = async ({
     applyTransition(order, ORDER_STATUS.CANCELLED);
 
     if (!order.stockReleasedAt) {
-      await releaseReservedStock(orderStockLines(order));
+      await releaseOrderInventory(order);
       order.stockReleasedAt = new Date();
     }
 
