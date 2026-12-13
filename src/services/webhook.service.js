@@ -8,7 +8,7 @@ import { toMinor } from "../utils/money.js";
 import { logger } from "../utils/logger.js";
 import {
   ORDER_STATUS,
-  applyTransition,
+  illegalTransitionError,
   isTerminal,
 } from "../domain/orderStateMachine.js";
 import {
@@ -154,6 +154,51 @@ const processPaymentCaptured = async ({
     return order;
   }
 
+  const flagNeedsRefund = async (currentOrder) => {
+    const alreadyFlagged = currentOrder.needsRefund === true;
+    const setFields = {
+      "payment.status": "paid",
+      needsRefund: true,
+      refundReason: "captured_after_cancellation",
+    };
+
+    if (!currentOrder.payment?.razorpayPaymentId) {
+      setFields["payment.razorpayPaymentId"] = razorpayPaymentId;
+    }
+
+    const flagged = await Order.findOneAndUpdate(
+      {
+        _id: currentOrder._id,
+        orderStatus: { $in: [ORDER_STATUS.CANCELLED, ORDER_STATUS.REFUNDED] },
+      },
+      { $set: setFields },
+      { returnDocument: "after" }
+    );
+
+    const resultOrder = flagged ?? currentOrder;
+
+    if (!alreadyFlagged) {
+      void sendAdminRefundAlertEmail(resultOrder, {
+        razorpayPaymentId: resultOrder.payment.razorpayPaymentId,
+        amountMinor: amount,
+        currency,
+        refundReason: resultOrder.refundReason,
+      });
+    }
+
+    logger.error(
+      {
+        orderNumber: resultOrder.orderNumber,
+        orderStatus: resultOrder.orderStatus,
+        paymentStatus: resultOrder.payment.status,
+        needsRefund: resultOrder.needsRefund,
+      },
+      "Payment captured for a cancelled order; flagged for refund"
+    );
+
+    return resultOrder;
+  };
+
   /*
    * Late capture: the money arrived for an order that is already terminal
    * (cancelled, typically because its stock reservation expired first).
@@ -163,68 +208,63 @@ const processPaymentCaptured = async ({
    * only a signature failure is a 4xx.
    */
   if (isTerminal(order.orderStatus)) {
-    // First transition into needsRefund only: redeliveries either hit the
-    // event claim or the paid+flagged early return above, and this guard
-    // covers the rest so the admin gets exactly one alert per order.
-    const alreadyFlagged = order.needsRefund === true;
-
-    if (!order.payment.razorpayPaymentId) {
-      order.payment.razorpayPaymentId = razorpayPaymentId;
-    }
-
-    order.payment.status = "paid";
-    order.needsRefund = true;
-    order.refundReason = "captured_after_cancellation";
-
-    await order.save();
-
-    if (!alreadyFlagged) {
-      void sendAdminRefundAlertEmail(order, {
-        razorpayPaymentId: order.payment.razorpayPaymentId,
-        amountMinor: amount,
-        currency,
-        refundReason: order.refundReason,
-      });
-    }
-
-    logger.error(
-      {
-        orderNumber: order.orderNumber,
-        orderStatus: order.orderStatus,
-        paymentStatus: order.payment.status,
-        needsRefund: order.needsRefund,
-      },
-      "Payment captured for a cancelled order; flagged for refund"
-    );
-
-    return order;
+    return flagNeedsRefund(order);
   }
 
-  const wasAlreadyPaid = order.payment.status === "paid";
-
+  const claimSet = {
+    orderStatus: ORDER_STATUS.FULFILLED,
+    "payment.status": "paid",
+  };
   if (!order.payment.razorpayPaymentId) {
-    order.payment.razorpayPaymentId = razorpayPaymentId;
+    claimSet["payment.razorpayPaymentId"] = razorpayPaymentId;
   }
 
-  if (!wasAlreadyPaid) {
-    order.payment.status = "paid";
-    applyTransition(order, ORDER_STATUS.CONFIRMED);
+  const beforeClaim = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      orderStatus: { $in: [ORDER_STATUS.PENDING, ORDER_STATUS.CONFIRMED] },
+      stockReleasedAt: null,
+    },
+    { $set: claimSet },
+    { returnDocument: "before" }
+  );
+
+  if (!beforeClaim) {
+    const latest = await Order.findById(order._id);
+
+    if (
+      latest?.payment?.status === "paid" &&
+      (latest.stockConsumedAt || latest.needsRefund)
+    ) {
+      return latest;
+    }
+
+    if (latest && isTerminal(latest.orderStatus)) {
+      return flagNeedsRefund(latest);
+    }
+
+    throw illegalTransitionError(
+      latest?.orderStatus ?? order.orderStatus,
+      ORDER_STATUS.FULFILLED
+    );
   }
 
-  // pending/confirmed -> fulfilled (webhook-only transition)
-  applyTransition(order, ORDER_STATUS.FULFILLED);
+  const wasAlreadyPaid = beforeClaim.payment?.status === "paid";
 
   /*
    * Fulfilment permanently consumes the reservation: `stock` and
    * `reservedStock` both drop by the ordered quantity.
    */
-  if (!order.stockConsumedAt) {
-    await consumeOrderInventory(order);
+  if (!beforeClaim.stockConsumedAt) {
+    await consumeOrderInventory(beforeClaim);
     // hold finalised, no stock moved (for pre-orders, consumeOrderInventory keeps the slot)
-    order.stockConsumedAt = new Date();
+    await Order.findOneAndUpdate(
+      { _id: beforeClaim._id, stockConsumedAt: null },
+      { $set: { stockConsumedAt: new Date() } }
+    );
   }
 
-  await order.save();
+  const fulfilledOrder = await Order.findById(beforeClaim._id);
 
   /*
    * Admin notification for webhook-only fulfillment. When verify ran first the
@@ -234,19 +274,19 @@ const processPaymentCaptured = async ({
    * swallows its own errors, so fulfillment can never depend on mail.
    */
   if (!wasAlreadyPaid) {
-    void sendAdminOrderEmail(order);
+    void sendAdminOrderEmail(fulfilledOrder);
   }
 
   logger.info(
     {
-      orderNumber: order.orderNumber,
-      orderStatus: order.orderStatus,
-      paymentStatus: order.payment.status,
+      orderNumber: fulfilledOrder.orderNumber,
+      orderStatus: fulfilledOrder.orderStatus,
+      paymentStatus: fulfilledOrder.payment.status,
     },
     "Webhook fulfilled order",
   );
 
-  return order;
+  return fulfilledOrder;
 };
 
 const processPaymentFailed = async ({
@@ -295,21 +335,41 @@ const processPaymentFailed = async ({
    * the order moves to a terminal state; the customer retries by placing a new
    * order, which takes a fresh reservation.
    */
-  if (order.payment.status !== "paid") {
-    order.payment.status = "failed";
-    order.payment.failureReason = "payment_failed";
-
-    applyTransition(order, ORDER_STATUS.CANCELLED);
-
-    if (!order.stockReleasedAt) {
-      await releaseOrderInventory(order);
-      order.stockReleasedAt = new Date();
-    }
-
-    await order.save();
+  if (order.payment.status === "paid") {
+    return order;
   }
 
-  return order;
+  const claimed = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      orderStatus: ORDER_STATUS.PENDING,
+      "payment.status": { $ne: "paid" },
+      stockReleasedAt: null,
+    },
+    {
+      $set: {
+        "payment.status": "failed",
+        "payment.failureReason": "payment_failed",
+        orderStatus: ORDER_STATUS.CANCELLED,
+        stockReleasedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!claimed) {
+    const latest = await Order.findById(order._id);
+
+    if (!latest || latest.payment?.status === "paid" || isTerminal(latest.orderStatus)) {
+      return latest ?? order;
+    }
+
+    throw illegalTransitionError(latest.orderStatus, ORDER_STATUS.CANCELLED);
+  }
+
+  await releaseOrderInventory(claimed);
+
+  return claimed;
 };
 
 /**

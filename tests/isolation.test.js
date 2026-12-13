@@ -447,6 +447,163 @@ describe('email isolation', () => {
     assert.equal(after.reservedStock, 0)
   })
 
+  test('cancel landing during fetchPayment rejects verify with 409, flags needsRefund, and never resurrects order', async () => {
+    clearSentMessages()
+
+    const { orderId, razorpayOrderId, totalMinor, product } = await createOrderWithRazorpayId({ stock: 4 })
+    const razorpayPaymentId = `pay_race_cancel_${Date.now()}`
+
+    fakeRazorpay.stagePayment(razorpayPaymentId, {
+      id: razorpayPaymentId,
+      order_id: razorpayOrderId,
+      amount: totalMinor,
+      currency: 'INR',
+      status: 'captured',
+    })
+
+    const origFetch = fakeRazorpay.payments.fetch
+    fakeRazorpay.payments.fetch = async (paymentId) => {
+      const result = await origFetch(paymentId)
+      const cancelled = await apiFetch(`/api/order/${orderId}/cancel`, {
+        method: 'POST',
+        body: {},
+      })
+      assert.equal(cancelled.status, 200, cancelled.text)
+      return result
+    }
+
+    try {
+      const res = await apiFetch('/api/payments/razorpay/verify', {
+        method: 'POST',
+        body: {
+          orderId,
+          razorpayPaymentId,
+          razorpayOrderId,
+          razorpaySignature: signPayment(razorpayOrderId, razorpayPaymentId),
+        },
+      })
+      assert.equal(res.status, 409, res.text)
+      assert.equal(res.json.code, 'ORDER_NOT_PAYABLE')
+    } finally {
+      fakeRazorpay.payments.fetch = origFetch
+    }
+
+    const stored = await orderModel.findById(orderId).lean()
+    assert.equal(stored.orderStatus, 'cancelled')
+    assert.equal(stored.payment.status, 'paid')
+    assert.equal(stored.needsRefund, true)
+    assert.equal(stored.refundReason, 'captured_after_cancellation')
+    assert.equal(stored.stockConsumedAt, null)
+    assert.ok(stored.stockReleasedAt)
+
+    const prodAfter = await reloadProduct(product._id)
+    assert.equal(prodAfter.stock, 4)
+    assert.equal(prodAfter.reservedStock, 0)
+  })
+
+  test('cron expiry landing during fetchPayment rejects verify with 409, flags needsRefund, and keeps stock released', async () => {
+    const { orderId, razorpayOrderId, totalMinor, product } = await createOrderWithRazorpayId({ stock: 4 })
+    const razorpayPaymentId = `pay_race_expiry_${Date.now()}`
+
+    fakeRazorpay.stagePayment(razorpayPaymentId, {
+      id: razorpayPaymentId,
+      order_id: razorpayOrderId,
+      amount: totalMinor,
+      currency: 'INR',
+      status: 'captured',
+    })
+
+    await orderModel.updateOne(
+      { _id: orderId },
+      { $set: { stockReservedAt: new Date(Date.now() - config.STOCK_RESERVATION_TTL_MS - 10_000) } }
+    )
+
+    const origFetch = fakeRazorpay.payments.fetch
+    fakeRazorpay.payments.fetch = async (paymentId) => {
+      const result = await origFetch(paymentId)
+      await releaseStockNow()
+      return result
+    }
+
+    try {
+      const res = await apiFetch('/api/payments/razorpay/verify', {
+        method: 'POST',
+        body: {
+          orderId,
+          razorpayPaymentId,
+          razorpayOrderId,
+          razorpaySignature: signPayment(razorpayOrderId, razorpayPaymentId),
+        },
+      })
+      assert.equal(res.status, 409, res.text)
+      assert.equal(res.json.code, 'ORDER_NOT_PAYABLE')
+    } finally {
+      fakeRazorpay.payments.fetch = origFetch
+    }
+
+    const stored = await orderModel.findById(orderId).lean()
+    assert.equal(stored.orderStatus, 'cancelled')
+    assert.equal(stored.payment.status, 'paid')
+    assert.equal(stored.needsRefund, true)
+    assert.equal(stored.stockConsumedAt, null)
+
+    const prodAfter = await reloadProduct(product._id)
+    assert.equal(prodAfter.stock, 4)
+    assert.equal(prodAfter.reservedStock, 0)
+  })
+
+  test('webhook completing during verify returns 200 idempotently without confirmed-after-fulfilled regression', async () => {
+    clearSentMessages()
+
+    const { orderId, razorpayOrderId, totalMinor, product } = await createOrderWithRazorpayId({ stock: 4 })
+    const razorpayPaymentId = `pay_race_wh_${Date.now()}`
+
+    fakeRazorpay.stagePayment(razorpayPaymentId, {
+      id: razorpayPaymentId,
+      order_id: razorpayOrderId,
+      amount: totalMinor,
+      currency: 'INR',
+      status: 'captured',
+    })
+
+    const origFetch = fakeRazorpay.payments.fetch
+    fakeRazorpay.payments.fetch = async (paymentId) => {
+      const result = await origFetch(paymentId)
+      const rawBody = capturedPayload({ razorpayOrderId, razorpayPaymentId, amount: totalMinor })
+      const delivered = await postRawWebhook(rawBody, { signature: signWebhookBody(rawBody) })
+      assert.equal(delivered.status, 200, JSON.stringify(delivered.json))
+      return result
+    }
+
+    try {
+      const res = await apiFetch('/api/payments/razorpay/verify', {
+        method: 'POST',
+        body: {
+          orderId,
+          razorpayPaymentId,
+          razorpayOrderId,
+          razorpaySignature: signPayment(razorpayOrderId, razorpayPaymentId),
+        },
+      })
+      assert.equal(res.status, 200, res.text)
+      assert.equal(res.json.orderStatus, 'fulfilled')
+      assert.equal(res.json.payment.status, 'paid')
+    } finally {
+      fakeRazorpay.payments.fetch = origFetch
+    }
+
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(getSentMessagesOfKind('admin-order').length, 1)
+
+    const stored = await orderModel.findById(orderId).lean()
+    assert.equal(stored.orderStatus, 'fulfilled')
+    assert.equal(stored.payment.status, 'paid')
+
+    const prodAfter = await reloadProduct(product._id)
+    assert.equal(prodAfter.stock, 3)
+    assert.equal(prodAfter.reservedStock, 0)
+  })
+
   test('late webhook on a cancelled order flags needsRefund and sends exactly one refund alert', async () => {
     clearSentMessages()
 

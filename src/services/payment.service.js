@@ -9,7 +9,8 @@ import { toMinor } from "../utils/money.js";
 import { logger } from "../utils/logger.js";
 import {
   ORDER_STATUS,
-  applyTransition,
+  illegalTransitionError,
+  isTerminal,
 } from "../domain/orderStateMachine.js";
 
 /** Authoritative paise total, falling back for documents predating `totalMinor`. */
@@ -273,30 +274,93 @@ const verifyRazorpayPayment = async ({
     throw error;
   }
 
-  order.payment.razorpayPaymentId = razorpayPaymentId;
-  order.payment.status = "paid";
-
   /*
-   * Confirmed, NOT fulfilled. The provider webhook is the source of truth and
-   * is the only thing allowed to finalize the order; a client-triggered verify
-   * must not be able to do it alone.
+   * Atomically claim the pending -> confirmed transition. Because fetchPayment()
+   * runs over the network, the order may have been cancelled, expired, or
+   * fulfilled by a webhook in the meantime; a blind order.save() would
+   * resurrect a cancelled order or regress a fulfilled one back to confirmed.
    */
-  applyTransition(order, ORDER_STATUS.CONFIRMED);
+  const claimed = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      orderStatus: ORDER_STATUS.PENDING,
+      "payment.status": { $ne: "paid" },
+      stockReleasedAt: null,
+    },
+    {
+      $set: {
+        "payment.razorpayPaymentId": razorpayPaymentId,
+        "payment.status": "paid",
+        orderStatus: ORDER_STATUS.CONFIRMED,
+      },
+    },
+    { returnDocument: "after" },
+  );
 
-  await order.save();
+  if (!claimed) {
+    const latest = await Order.findById(order._id);
+
+    if (latest?.payment?.status === "paid") {
+      if (
+        latest.payment.razorpayPaymentId &&
+        latest.payment.razorpayPaymentId !== razorpayPaymentId
+      ) {
+        const error = new Error(
+          "This order has already been paid with a different payment.",
+        );
+        error.statusCode = 409;
+        throw error;
+      }
+
+      latest.alreadyPaid = true;
+      return latest;
+    }
+
+    if (latest && isTerminal(latest.orderStatus)) {
+      const refundSet = {
+        "payment.status": "paid",
+        needsRefund: true,
+        refundReason: "captured_after_cancellation",
+      };
+      if (!latest.payment?.razorpayPaymentId) {
+        refundSet["payment.razorpayPaymentId"] = razorpayPaymentId;
+      }
+
+      await Order.findOneAndUpdate(
+        {
+          _id: latest._id,
+          orderStatus: latest.orderStatus,
+          needsRefund: { $ne: true },
+        },
+        { $set: refundSet },
+      );
+
+      const error = new Error(
+        "This order was cancelled before payment could be confirmed and has been flagged for refund.",
+      );
+      error.statusCode = 409;
+      error.code = "ORDER_NOT_PAYABLE";
+      throw error;
+    }
+
+    throw illegalTransitionError(
+      latest?.orderStatus ?? order.orderStatus,
+      ORDER_STATUS.CONFIRMED,
+    );
+  }
 
   logger.info(
     {
-      orderNumber: order.orderNumber,
-      orderStatus: order.orderStatus,
-      paymentStatus: order.payment.status,
+      orderNumber: claimed.orderNumber,
+      orderStatus: claimed.orderStatus,
+      paymentStatus: claimed.payment.status,
     },
     "Payment verified",
   );
 
   // Notify admin AFTER payment state is persisted.
 
-  return order;
+  return claimed;
 };
 
 export { createRazorpayPaymentOrder, verifyRazorpayPayment };

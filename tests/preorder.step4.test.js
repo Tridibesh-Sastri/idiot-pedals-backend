@@ -458,4 +458,119 @@ describe("Pre-booking Step 4: lifecycle, webhook, email, concurrency", () => {
     const reloadedProd = await productModel.findById(product._id).lean();
     assert.equal(reloadedProd.preorderCount, 0);
   });
+
+  test("pre-order: cancel during fetchPayment flags needsRefund without re-taking slot, and webhook during verify keeps fulfilled", async () => {
+    const productA = await createProduct({ preorderLimit: 5, preorderCount: 0 });
+    const { token } = await nextUser();
+    const { order: orderA, razorpayOrderId: rzpOrderA } = await createPreorderAndRazorpayOrder(token, productA, 2);
+    const rzpPayA = `pay_pre_cancel_${Date.now()}`;
+
+    fakeRazorpay.stagePayment(rzpPayA, {
+      id: rzpPayA,
+      order_id: rzpOrderA,
+      amount: orderA.pricing.totalMinor,
+      currency: "INR",
+      status: "captured",
+    });
+
+    const origFetch = fakeRazorpay.payments.fetch;
+    fakeRazorpay.payments.fetch = async (paymentId) => {
+      const result = await origFetch(paymentId);
+      const cancelRes = await request(`/api/order/${orderA._id}/cancel`, {
+        method: "POST",
+        token,
+        body: {},
+      });
+      assert.equal(cancelRes.status, 200, cancelRes.text);
+      return result;
+    };
+
+    try {
+      const verifyRes = await request("/api/payments/razorpay/verify", {
+        method: "POST",
+        token,
+        body: {
+          orderId: String(orderA._id),
+          razorpayPaymentId: rzpPayA,
+          razorpayOrderId: rzpOrderA,
+          razorpaySignature: crypto
+            .createHmac("sha256", config.RAZORPAY_KEY_SECRET)
+            .update(`${rzpOrderA}|${rzpPayA}`)
+            .digest("hex"),
+        },
+      });
+      assert.equal(verifyRes.status, 409, verifyRes.text);
+      assert.equal(verifyRes.json.code, "ORDER_NOT_PAYABLE");
+    } finally {
+      fakeRazorpay.payments.fetch = origFetch;
+    }
+
+    const storedA = await orderModel.findById(orderA._id).lean();
+    assert.equal(storedA.orderStatus, "cancelled");
+    assert.equal(storedA.needsRefund, true);
+    const reloadedA = await productModel.findById(productA._id).lean();
+    assert.equal(reloadedA.preorderCount, 0);
+    assert.equal(reloadedA.stock, 0);
+
+    // Variant 2: webhook completing during fetchPayment keeps fulfilled and keeps slot without touching stock
+    const productB = await createProduct({ preorderLimit: 5, preorderCount: 0 });
+    const { order: orderB, razorpayOrderId: rzpOrderB } = await createPreorderAndRazorpayOrder(token, productB, 2);
+    const rzpPayB = `pay_pre_wh_${Date.now()}`;
+
+    fakeRazorpay.stagePayment(rzpPayB, {
+      id: rzpPayB,
+      order_id: rzpOrderB,
+      amount: orderB.pricing.totalMinor,
+      currency: "INR",
+      status: "captured",
+    });
+
+    fakeRazorpay.payments.fetch = async (paymentId) => {
+      const result = await origFetch(paymentId);
+      const whRes = await postWebhook(
+        `evt_pre_race_${Date.now()}`,
+        "payment.captured",
+        {
+          payment: {
+            entity: {
+              id: rzpPayB,
+              order_id: rzpOrderB,
+              amount: orderB.pricing.totalMinor,
+              currency: "INR",
+              status: "captured",
+            },
+          },
+        }
+      );
+      assert.equal(whRes.status, 200, whRes.text);
+      return result;
+    };
+
+    try {
+      const verifyB = await request("/api/payments/razorpay/verify", {
+        method: "POST",
+        token,
+        body: {
+          orderId: String(orderB._id),
+          razorpayPaymentId: rzpPayB,
+          razorpayOrderId: rzpOrderB,
+          razorpaySignature: crypto
+            .createHmac("sha256", config.RAZORPAY_KEY_SECRET)
+            .update(`${rzpOrderB}|${rzpPayB}`)
+            .digest("hex"),
+        },
+      });
+      assert.equal(verifyB.status, 200, verifyB.text);
+      assert.equal(verifyB.json.orderStatus, "fulfilled");
+    } finally {
+      fakeRazorpay.payments.fetch = origFetch;
+    }
+
+    const storedB = await orderModel.findById(orderB._id).lean();
+    assert.equal(storedB.orderStatus, "fulfilled");
+    assert.equal(storedB.payment.status, "paid");
+    const reloadedB = await productModel.findById(productB._id).lean();
+    assert.equal(reloadedB.preorderCount, 2);
+    assert.equal(reloadedB.stock, 0);
+  });
 });
