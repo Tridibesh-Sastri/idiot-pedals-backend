@@ -334,6 +334,7 @@ export const releaseExpiredReservations = async ({ now = new Date() } = {}) => {
     const cutoff = new Date(now.getTime() - config.STOCK_RESERVATION_TTL_MS)
 
     const expiredOrders = await Order.find({
+        'payment.method': { $ne: 'cod' },
         'payment.status': 'pending',
         orderStatus: 'pending',
         stockReservedAt: { $ne: null, $lte: cutoff },
@@ -354,6 +355,7 @@ export const releaseExpiredReservations = async ({ now = new Date() } = {}) => {
         const claimed = await Order.findOneAndUpdate(
             {
                 _id: order._id,
+                'payment.method': { $ne: 'cod' },
                 'payment.status': 'pending',
                 orderStatus: 'pending',
                 stockReleasedAt: null,

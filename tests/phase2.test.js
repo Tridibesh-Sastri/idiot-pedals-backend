@@ -401,6 +401,45 @@ describe('stock reservation', () => {
     assert.equal(stillZero.reservedStock, 0)
   })
 
+  test('COD order survives reservation expiry cron while Razorpay order expires', async () => {
+    const product = await createProduct({ price: 1000, stock: 5 })
+
+    const codCreated = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(product._id, 1), paymentMethod: 'cod' },
+    })
+    assert.equal(codCreated.status, 201, codCreated.text)
+    const codOrderId = codCreated.json.order._id
+
+    const rzpCreated = await apiFetch('/api/order', {
+      method: 'POST',
+      body: { ...orderPayload(product._id, 2), paymentMethod: 'razorpay' },
+    })
+    assert.equal(rzpCreated.status, 201, rzpCreated.text)
+    const rzpOrderId = rzpCreated.json.order._id
+
+    const stale = new Date(Date.now() - config.STOCK_RESERVATION_TTL_MS - 60_000)
+    await orderModel.updateMany(
+      { _id: { $in: [codOrderId, rzpOrderId] } },
+      { $set: { stockReservedAt: stale } }
+    )
+
+    await releaseStockNow()
+
+    const codAfter = await orderModel.findById(codOrderId).lean()
+    assert.equal(codAfter.orderStatus, 'pending')
+    assert.equal(codAfter.payment.status, 'pending')
+    assert.equal(codAfter.stockReleasedAt, null)
+
+    const rzpAfter = await orderModel.findById(rzpOrderId).lean()
+    assert.equal(rzpAfter.orderStatus, 'cancelled')
+    assert.equal(rzpAfter.payment.status, 'failed')
+    assert.equal(rzpAfter.payment.failureReason, 'reservation_expired')
+
+    const prodAfter = await reloadProduct(product._id)
+    assert.equal(prodAfter.reservedStock, 1)
+  })
+
   test('fulfilment consumes the reservation (stock and reservedStock both drop)', async () => {
     const product = await createProduct({ price: 1000, stock: 5 })
 

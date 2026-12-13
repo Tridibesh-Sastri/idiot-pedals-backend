@@ -280,6 +280,7 @@ const createOrder = async ({
   if (paymentMethod !== "cod") {
     const openOrders = await Order.find({
       userId,
+      "payment.method": { $ne: "cod" },
       orderStatus: "pending",
       "payment.status": "pending",
       stockReservedAt: { $ne: null },
