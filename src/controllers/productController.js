@@ -72,7 +72,11 @@ export const getProductsController = async (req, res, next) => {
       });
     }
 
-    const result = await getProducts(req.query);
+    const isAdmin = req.user?.role === "admin";
+    const result = await getProducts({
+      ...req.query,
+      includeInactive: isAdmin,
+    });
 
     return res.status(200).json({
       success: true,
@@ -100,7 +104,10 @@ export const getProductController = async (req, res, next) => {
       });
     }
 
-    const product = await getProductById(req.params.id);
+    const isAdmin = req.user?.role === "admin";
+    const product = await getProductById(req.params.id, {
+      includeInactive: isAdmin,
+    });
 
     if (!product) {
       return res.status(404).json({

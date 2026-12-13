@@ -26,6 +26,32 @@ const authenticateMiddleware = async (req, res, next) => {
     }
 }
 
+export const resolveOptionalAdmin = async (req, res, next) => {
+    const authHeader = req.get('authorization')
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+        return next()
+    }
+
+    const token = authHeader.slice(7).trim()
+    if (!token) return next()
+
+    try {
+        const decoded = await verifyAccessToken(token)
+        if (!decoded || typeof decoded !== 'object' || typeof decoded.userId !== 'string' || typeof decoded.role !== 'string') {
+            return next()
+        }
+
+        const user = await userModel.findById(decoded.userId).select('_id role emailVerified').lean()
+        if (user && user.emailVerified && user.role === decoded.role && user.role === 'admin') {
+            req.user = { userId: String(user._id), role: user.role }
+        }
+    } catch {
+        // Public route: invalid/expired optional token degrades to unauthenticated.
+    }
+
+    return next()
+}
+
 export const authorizeAdmin = async (req, res, next ) =>{
     const {role} = req.user
 

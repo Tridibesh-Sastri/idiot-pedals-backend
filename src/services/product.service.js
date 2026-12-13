@@ -204,7 +204,7 @@ export const createProduct = async (data) => {
 /* GET PRODUCT BY ID                                                          */
 /* -------------------------------------------------------------------------- */
 
-export const getProductById = async (productId) => {
+export const getProductById = async (productId, { includeInactive = false } = {}) => {
   if (!mongoose.isValidObjectId(productId)) {
     const error = new Error("Invalid product ID.");
     error.statusCode = 400;
@@ -212,7 +212,10 @@ export const getProductById = async (productId) => {
   }
 
   const product = await Product.findById(productId).lean();
-  return product ? serializePublicProduct(product) : null;
+  if (!product) return null;
+  if (!includeInactive && product.status === "inactive") return null;
+
+  return serializePublicProduct(product);
 };
 
 /* -------------------------------------------------------------------------- */
@@ -225,6 +228,7 @@ export const getProducts = async ({
   status,
   search,
   sort = "-createdAt",
+  includeInactive = false,
 }) => {
   const filter = {};
 
@@ -238,11 +242,19 @@ export const getProducts = async ({
       ),
     ];
 
+    if (!includeInactive && statuses.includes("inactive")) {
+      const error = new Error("Invalid product status.");
+      error.statusCode = 400;
+      throw error;
+    }
+
     if (statuses.length === 1) {
       filter.status = statuses[0];
     } else if (statuses.length > 1) {
       filter.status = { $in: statuses };
     }
+  } else if (!includeInactive) {
+    filter.status = { $in: ["active", "out_of_stock"] };
   }
 
   if (search) {

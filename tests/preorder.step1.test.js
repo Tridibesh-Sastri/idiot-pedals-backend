@@ -32,6 +32,7 @@ const testMongoUri = (() => {
 let server;
 let baseUrl;
 let adminToken;
+let customerToken;
 let skuCounter = 0;
 
 const request = async (urlPath, { method = "GET", body, token } = {}) => {
@@ -90,6 +91,22 @@ before(async () => {
   adminToken = await accessTokenGenerator({
     userId: admin._id.toString(),
     role: "admin",
+  });
+
+  const customer = await userModel.create({
+    name: "Preorder Customer",
+    email: `preorder-customer-${stamp}@mailhost.test`,
+    emailVerified: true,
+    phone: String(9000000002),
+    phoneVerified: false,
+    authProviders: [{ provider: "email", providerId: `preorder-customer-${stamp}@mailhost.test` }],
+    passwordHash: "x",
+    role: "customer",
+  });
+
+  customerToken = await accessTokenGenerator({
+    userId: customer._id.toString(),
+    role: "customer",
   });
 
   await new Promise((resolve) => {
@@ -296,12 +313,51 @@ describe("Pre-booking Step 1: product model, admin API, public API", () => {
     assert.equal(ids.includes(String(oosProd._id)), true);
     assert.equal(ids.includes(String(inactiveProd._id)), false);
 
-    const inactiveOnly = await request("/api/products?status=inactive&limit=100");
-    assert.equal(inactiveOnly.status, 200);
+    // Public / non-admin omitting status receives active + out_of_stock only (never inactive)
+    const noStatusPublic = await request("/api/products?limit=100");
+    assert.equal(noStatusPublic.status, 200);
+    const noStatusIds = noStatusPublic.json.data.products.map((p) => p._id);
+    assert.equal(noStatusIds.includes(String(activeProd._id)), true);
+    assert.equal(noStatusIds.includes(String(oosProd._id)), true);
+    assert.equal(noStatusIds.includes(String(inactiveProd._id)), false);
+
+    // Public / non-admin requesting status=inactive or active,inactive -> 400
+    const inactivePublic = await request("/api/products?status=inactive&limit=100");
+    assert.equal(inactivePublic.status, 400);
+
+    const inactiveCustomer = await request("/api/products?status=inactive&limit=100", {
+      token: customerToken,
+    });
+    assert.equal(inactiveCustomer.status, 400);
+
+    const mixedInactiveCustomer = await request("/api/products?status=active,inactive&limit=100", {
+      token: customerToken,
+    });
+    assert.equal(mixedInactiveCustomer.status, 400);
+
+    // Admin requesting status=inactive -> 200
+    const inactiveAdmin = await request("/api/products?status=inactive&limit=100", {
+      token: adminToken,
+    });
+    assert.equal(inactiveAdmin.status, 200);
     assert.equal(
-      inactiveOnly.json.data.products.some((p) => p._id === String(inactiveProd._id)),
+      inactiveAdmin.json.data.products.some((p) => p._id === String(inactiveProd._id)),
       true
     );
+
+    // GET :id of an inactive product -> 404 for public & non-admin, 200 for admin
+    const detailPublic = await request(`/api/products/${inactiveProd._id}`);
+    assert.equal(detailPublic.status, 404);
+
+    const detailCustomer = await request(`/api/products/${inactiveProd._id}`, {
+      token: customerToken,
+    });
+    assert.equal(detailCustomer.status, 404);
+
+    const detailAdmin = await request(`/api/products/${inactiveProd._id}`, {
+      token: adminToken,
+    });
+    assert.equal(detailAdmin.status, 200);
 
     const badMulti = await request("/api/products?status=active,unknown");
     assert.equal(badMulti.status, 400);

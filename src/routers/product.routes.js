@@ -16,7 +16,7 @@ import {
 } from '../controllers/productController.js'
 
 import { createProduct } from '../services/product.service.js'
-import { authorizeAdmin } from '../middlewares/authenticate.js'
+import { authorizeAdmin, resolveOptionalAdmin } from '../middlewares/authenticate.js'
 
 const router = express.Router()
 
@@ -37,13 +37,18 @@ router.post('/',
  * max-age only avoids the round trip entirely for a short window.
  */
 const shortPublicCache = (req, res, next) => {
-    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60')
+    if (req.user?.role === 'admin') {
+        res.set('Cache-Control', 'private, no-store')
+    } else {
+        res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60')
+    }
     next()
 }
 
 // GET all products
 router.get(
     '/',
+    resolveOptionalAdmin,
     shortPublicCache,
     productQueryValidator,
     getProductsController,
@@ -52,6 +57,7 @@ router.get(
 // Get single product
 router.get(
   '/:id',
+  resolveOptionalAdmin,
   shortPublicCache,
   validateProductId,
   getProductController,
