@@ -51,3 +51,30 @@ refresh token uses the cookie.
 
 - DDoS/volumetric protection belongs at the edge (Cloudflare or equivalent), not
   in Express. In-app rate limiting only mitigates abusive request patterns.
+
+## Owner runbook: pre-orders
+
+1. **Opening pre-orders when stock hits zero:** Product `status` never flips
+   between `active` and `out_of_stock` automatically after a reserve, release,
+   or consume. When the last unit sells, `status` remains `active` with
+   `stock - reservedStock === 0`, so pre-booking is not yet open. To open
+   pre-orders, call `PATCH /api/products/:id` (admin) with:
+   - `status: "out_of_stock"`
+   - `allowPreorder: true`
+   - `preorderLimit: <N>` (integer `>= 1`, or `null` for uncapped)
+   - `preorderEstimate: "<dispatch window>"` (e.g. `"Ships in 2-3 weeks"`, max 100 chars)
+2. **Before restocking:** Run `node scripts/list-open-orders.mjs` to see the
+   per-product count of paid, unshipped pre-orders owed. Set
+   `stock = units_received - paid_preorders_owed` (physical shelf stock for new
+   standard buyers, keeping owed pre-order units aside), then `PATCH /api/products/:id`
+   with `status: "active"` (and optionally `allowPreorder: false`).
+3. **Refunded pre-orders keep their slot used:** Paid pre-orders never decrement
+   `preorderCount` on cancel, cron expiry, or late `payment.failed`. If you
+   manually refund a paid pre-order in Razorpay, its slot remains counted in
+   `preorderCount`; raise `preorderLimit` via `PATCH /api/products/:id` to reopen
+   that slot.
+4. **Emergency kill switch:** Set `PREORDER_ENABLED=false` in `.env` and
+   restart the server. New pre-order checkouts are immediately rejected (`409`)
+   and `preorderAvailable` becomes `false` in public product responses, while
+   existing pending/paid pre-orders continue to cancel, expire, and capture via
+   webhook normally.
