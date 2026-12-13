@@ -37,6 +37,7 @@ router.post('/',
  * max-age only avoids the round trip entirely for a short window.
  */
 const shortPublicCache = (req, res, next) => {
+    res.vary('Authorization')
     if (req.user?.role === 'admin') {
         res.set('Cache-Control', 'private, no-store')
     } else {
