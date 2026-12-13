@@ -983,6 +983,99 @@
               }
             }
           ]
+        },
+        {
+          "name": "GET /api/products — list active + out_of_stock (pre-bookable)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/products?status=active,out_of_stock&page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "active,out_of_stock"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Public shop listing including out_of_stock products (with preorderAvailable and preorderEstimate when PREORDER_ENABLED=true)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(Array.isArray(pm.response.json().data.products)).to.eql(true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "PATCH /api/products/:id (admin) — open pre-order",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"out_of_stock\",\n  \"stock\": 0,\n  \"reservedStock\": 0,\n  \"allowPreorder\": true,\n  \"preorderLimit\": 20,\n  \"preorderEstimate\": \"Ships in 2-3 weeks\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/products/{{productId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "products",
+                "{{productId}}"
+              ]
+            },
+            "description": "Admin only. Marks a product out_of_stock and enables pre-booking with a batch cap and dispatch estimate."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(pm.response.json().data.product.allowPreorder).to.eql(true);"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -1374,6 +1467,57 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.response.to.have.status(401);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /api/order — create pre-order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1\n    }\n  ],\n  \"paymentMethod\": \"razorpay\",\n  \"acknowledgePreorder\": true,\n  \"customer\": {\n    \"name\": \"Postman Tester\",\n    \"email\": \"PASTE_TEST_ACCOUNT_EMAIL\",\n    \"phone\": \"9000000000\"\n  },\n  \"shippingAddress\": {\n    \"name\": \"Postman Tester\",\n    \"phone\": \"9000000000\",\n    \"addressLine1\": \"1 Test Street\",\n    \"city\": \"Kolkata\",\n    \"state\": \"West Bengal\",\n    \"postalCode\": \"700001\",\n    \"country\": \"India\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/order",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "order"
+              ]
+            },
+            "description": "Creates a pre-order when the product is out_of_stock + allowPreorder=true and PREORDER_ENABLED=true. Requires paymentMethod razorpay and acknowledgePreorder: true."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.response.to.have.status(201);",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.order.orderType).to.eql(\"preorder\");",
+                  "pm.collectionVariables.set(\"orderId\", body.order._id);",
+                  "pm.collectionVariables.set(\"orderNumber\", body.order.orderNumber);"
                 ]
               }
             }
