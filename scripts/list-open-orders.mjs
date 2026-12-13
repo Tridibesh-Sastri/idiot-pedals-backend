@@ -38,6 +38,7 @@ const itemsSummary = (items = []) =>
 
 const columns = [
   ['order', (order) => order.orderNumber ?? '?'],
+  ['type', (order) => order.orderType ?? 'standard'],
   ['placed', (order) => (order.createdAt instanceof Date ? order.createdAt.toISOString() : '?')],
   ['status', (order) => order.orderStatus ?? '?'],
   ['pay', (order) => `${order.payment?.method ?? '?'}:${order.payment?.status ?? '?'}`],
@@ -87,6 +88,28 @@ if (orders.length === 0) {
     console.log(line(columns.map(([, read]) => read(order))));
   }
   console.log(`\n${orders.length} open order(s).`);
+
+  const owedPreorders = new Map();
+  for (const order of orders) {
+    if (order.orderType !== 'preorder' || order.payment?.status !== 'paid') continue;
+    for (const item of order.items ?? []) {
+      const key = String(item.productId ?? item.sku ?? item.name ?? '?');
+      const prev = owedPreorders.get(key) ?? {
+        name: item.name ?? '?',
+        sku: item.sku ?? '?',
+        qty: 0,
+      };
+      prev.qty += Number(item.quantity ?? 0);
+      owedPreorders.set(key, prev);
+    }
+  }
+
+  if (owedPreorders.size > 0) {
+    console.log('\nPaid pre-orders not yet shipped (owed units per product):');
+    for (const entry of owedPreorders.values()) {
+      console.log(`  - ${entry.name} (${entry.sku}): ${entry.qty} unit(s)`);
+    }
+  }
 }
 
 await mongoose.disconnect();

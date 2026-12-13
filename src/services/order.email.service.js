@@ -39,8 +39,29 @@ const formatAddress = (address) => {
         .join('<br>')
 }
 
+const getPreorderEstimateLines = (order) => {
+    if (order?.orderType !== 'preorder') return []
+    const lines = []
+    if (order?.preorder?.estimate) {
+        lines.push(`Estimated dispatch: ${order.preorder.estimate}`)
+    }
+    for (const item of order?.items ?? []) {
+        if (item?.preorderEstimate && item.preorderEstimate !== order?.preorder?.estimate) {
+            lines.push(`${item.name}: ${item.preorderEstimate}`)
+        }
+    }
+    if (lines.length === 0) {
+        lines.push('Pre-order (no dispatch estimate specified)')
+    }
+    return lines
+}
+
 const buildAdminOrderHtml = (order) => {
     const currency = order.pricing.currency
+    const preorderLines = getPreorderEstimateLines(order)
+    const preorderBannerHtml = preorderLines.length
+        ? `<div style="padding:12px 16px;background:#fff4e5;border-left:4px solid #ff5e1e;margin-bottom:20px;font-size:13px;"><strong>[PRE-BOOK]</strong><br>${preorderLines.map(escapeHtml).join('<br>')}</div>`
+        : ''
 
     const itemsHtml = order.items
         .map((item) => {
@@ -140,6 +161,8 @@ const buildAdminOrderHtml = (order) => {
             ">
                 A new order has been successfully created.
             </p>
+
+            ${preorderBannerHtml}
 
             <!-- Order summary -->
 
@@ -445,14 +468,21 @@ const buildAdminOrderText = (order) => {
         .filter(Boolean)
         .join(', ')
 
+    const preorderLines = getPreorderEstimateLines(order)
+    const preorderTextBlock = preorderLines.length
+        ? `\nPRE-BOOKING\n${preorderLines.join('\n')}\n`
+        : ''
+
     return `
 IDIOT PEDALS — NEW ORDER
 
 Order Number: ${order.orderNumber}
+Order Type: ${order.orderType ?? 'standard'}
 Order Status: ${order.orderStatus}
 Payment Method: ${order.payment.method}
 Payment Status: ${order.payment.status}
 Created: ${new Date(order.createdAt).toLocaleString('en-IN')}
+${preorderTextBlock}
 
 CUSTOMER
 Name: ${order.customer.name}
@@ -485,7 +515,7 @@ const sendAdminOrderEmail = async (order) => {
             kind: 'admin-order',
             from: config.RESEND_FROM,
             to: [config.ADMIN_ORDER_EMAIL],
-            subject: `New IDIOT Pedals Order — ${order.orderNumber}`,
+            subject: `${order?.orderType === 'preorder' ? '[PRE-BOOK] ' : ''}New IDIOT Pedals Order — ${order.orderNumber}`,
             html: buildAdminOrderHtml(order),
             text: buildAdminOrderText(order),
             idempotencyKey: `admin-order-${order._id.toString()}`,

@@ -220,6 +220,7 @@ const processPaymentCaptured = async ({
    */
   if (!order.stockConsumedAt) {
     await consumeOrderInventory(order);
+    // hold finalised, no stock moved (for pre-orders, consumeOrderInventory keeps the slot)
     order.stockConsumedAt = new Date();
   }
 
