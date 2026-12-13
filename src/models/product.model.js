@@ -5,6 +5,7 @@ const SKU_MAX_LENGTH = 64;
 const SLUG_MAX_LENGTH = 120;
 const PRODUCT_NAME_MAX_LENGTH = 150;
 const DESCRIPTION_MAX_LENGTH = 10000;
+const PREORDER_ESTIMATE_MAX_LENGTH = 100;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const SKU_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -131,6 +132,42 @@ const productSchema = new mongoose.Schema(
       enum: ["active", "inactive", "out_of_stock"],
       default: "active",
       index: true,
+    },
+
+    allowPreorder: {
+      type: Boolean,
+      default: false,
+    },
+
+    preorderLimit: {
+      type: Number,
+      default: null,
+      min: 1,
+      validate: {
+        validator: (value) =>
+          value === null ||
+          value === undefined ||
+          (Number.isInteger(value) && value >= 1),
+        message: "Pre-order limit must be an integer >= 1 or null.",
+      },
+    },
+
+    preorderEstimate: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: PREORDER_ESTIMATE_MAX_LENGTH,
+    },
+
+    preorderCount: {
+      type: Number,
+      required: true,
+      default: 0,
+      min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: "Pre-order count must be an integer.",
+      },
     },
 
     images: {

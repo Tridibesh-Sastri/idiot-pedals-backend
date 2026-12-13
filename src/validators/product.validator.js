@@ -10,6 +10,7 @@ const SKU_MAX_LENGTH = 64;
 const SLUG_MAX_LENGTH = 120;
 const PRODUCT_NAME_MAX_LENGTH = 150;
 const DESCRIPTION_MAX_LENGTH = 10000;
+const PREORDER_ESTIMATE_MAX_LENGTH = 100;
 const URL_MAX_LENGTH = 2048;
 const MAX_IMAGES = 20;
 const MAX_AUDIO_ASSETS = 20;
@@ -196,6 +197,35 @@ export const createProductValidator = [
     .isIn(["active", "inactive", "out_of_stock"])
     .withMessage("Invalid product status."),
 
+  body("allowPreorder")
+    .optional()
+    .isBoolean({ strict: true })
+    .withMessage("allowPreorder must be a boolean."),
+
+  body("preorderLimit")
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value === null) return true;
+      return Number.isInteger(value) && value >= 1;
+    })
+    .withMessage("preorderLimit must be an integer >= 1 or null."),
+
+  body("preorderEstimate")
+    .optional()
+    .isString()
+    .withMessage("preorderEstimate must be a string.")
+    .bail()
+    .trim()
+    .isLength({ max: PREORDER_ESTIMATE_MAX_LENGTH })
+    .withMessage(
+      `preorderEstimate cannot exceed ${PREORDER_ESTIMATE_MAX_LENGTH} characters.`
+    ),
+
+  body("preorderCount")
+    .not()
+    .exists()
+    .withMessage("preorderCount is server-managed and cannot be set."),
+
   body("images")
     .optional()
     .isArray({ max: MAX_IMAGES })
@@ -371,6 +401,35 @@ export const updateProductValidator = [
     .isIn(["active", "inactive", "out_of_stock"])
     .withMessage("Invalid product status."),
 
+  body("allowPreorder")
+    .optional()
+    .isBoolean({ strict: true })
+    .withMessage("allowPreorder must be a boolean."),
+
+  body("preorderLimit")
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value === null) return true;
+      return Number.isInteger(value) && value >= 1;
+    })
+    .withMessage("preorderLimit must be an integer >= 1 or null."),
+
+  body("preorderEstimate")
+    .optional()
+    .isString()
+    .withMessage("preorderEstimate must be a string.")
+    .bail()
+    .trim()
+    .isLength({ max: PREORDER_ESTIMATE_MAX_LENGTH })
+    .withMessage(
+      `preorderEstimate cannot exceed ${PREORDER_ESTIMATE_MAX_LENGTH} characters.`
+    ),
+
+  body("preorderCount")
+    .not()
+    .exists()
+    .withMessage("preorderCount is server-managed and cannot be set."),
+
   body("images")
     .optional()
     .isArray({ max: MAX_IMAGES })
@@ -460,6 +519,8 @@ export const updateProductValidator = [
 /* PRODUCT LIST / SEARCH QUERY                                                */
 /* -------------------------------------------------------------------------- */
 
+const ALLOWED_PRODUCT_STATUSES = new Set(["active", "inactive", "out_of_stock"]);
+
 export const productQueryValidator = [
   query("page")
     .optional()
@@ -475,7 +536,14 @@ export const productQueryValidator = [
 
   query("status")
     .optional()
-    .isIn(["active", "inactive", "out_of_stock"])
+    .custom((value) => {
+      if (typeof value !== "string") return false;
+      const tokens = value.split(",").map((entry) => entry.trim());
+      if (tokens.length === 0 || tokens.some((entry) => !ALLOWED_PRODUCT_STATUSES.has(entry))) {
+        return false;
+      }
+      return true;
+    })
     .withMessage("Invalid product status."),
 
   query("search")

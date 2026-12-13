@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import config from "../config/config.js";
 import Product from "../models/product.model.js";
 import { toMinor } from "../utils/money.js";
 
@@ -37,7 +38,50 @@ const normalizeProductData = (data) => {
     normalized.description = normalized.description.trim();
   }
 
+  if (typeof normalized.preorderEstimate === "string") {
+    normalized.preorderEstimate = normalized.preorderEstimate.trim();
+  }
+
   return normalized;
+};
+
+/**
+ * Shapes a product for public endpoints (`GET /api/products`, `GET /api/products/:id`).
+ * Never exposes `preorderCount` or `preorderLimit`. Exposes `preorderAvailable`
+ * (gated by `PREORDER_ENABLED`) and `preorderEstimate` only when available.
+ */
+export const serializePublicProduct = (product) => {
+  if (!product || typeof product !== "object") return product;
+
+  const {
+    preorderCount,
+    preorderLimit,
+    preorderEstimate,
+    allowPreorder,
+    ...rest
+  } = product;
+
+  const count = preorderCount ?? 0;
+  const limit = preorderLimit ?? null;
+  const preorderAvailable = Boolean(
+    config.PREORDER_ENABLED &&
+      rest.status === "out_of_stock" &&
+      allowPreorder === true &&
+      (limit === null || count < limit)
+  );
+
+  const serialized = {
+    ...rest,
+    allowPreorder: Boolean(allowPreorder),
+    preorderAvailable,
+  };
+
+  if (preorderAvailable) {
+    serialized.preorderEstimate =
+      typeof preorderEstimate === "string" ? preorderEstimate.trim() : "";
+  }
+
+  return serialized;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -45,6 +89,12 @@ const normalizeProductData = (data) => {
 /* -------------------------------------------------------------------------- */
 
 export const createProduct = async (data) => {
+  if (Object.prototype.hasOwnProperty.call(data ?? {}, "preorderCount")) {
+    const error = new Error("preorderCount is server-managed and cannot be set.");
+    error.statusCode = 400;
+    throw error;
+  }
+
   const productData = normalizeProductData(data);
 
   /*
@@ -161,7 +211,8 @@ export const getProductById = async (productId) => {
     throw error;
   }
 
-  return Product.findById(productId).lean();
+  const product = await Product.findById(productId).lean();
+  return product ? serializePublicProduct(product) : null;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -178,7 +229,20 @@ export const getProducts = async ({
   const filter = {};
 
   if (status) {
-    filter.status = status;
+    const statuses = [
+      ...new Set(
+        String(status)
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      ),
+    ];
+
+    if (statuses.length === 1) {
+      filter.status = statuses[0];
+    } else if (statuses.length > 1) {
+      filter.status = { $in: statuses };
+    }
   }
 
   if (search) {
@@ -200,7 +264,7 @@ export const getProducts = async ({
   ]);
 
   return {
-    products,
+    products: products.map(serializePublicProduct),
     pagination: {
       page,
       limit,
@@ -244,7 +308,34 @@ export const updateProduct = async (productId, data) => {
     throw error;
   }
 
+  if (Object.prototype.hasOwnProperty.call(data, "preorderCount")) {
+    const error = new Error(
+      "preorderCount is server-managed and cannot be set."
+    );
+
+    error.statusCode = 400;
+    throw error;
+  }
+
   const updateData = normalizeProductData(data);
+
+  const existingPreorderCount = existingProduct.preorderCount ?? 0;
+  const resultingPreorderLimit =
+    updateData.preorderLimit !== undefined
+      ? updateData.preorderLimit
+      : existingProduct.preorderLimit ?? null;
+
+  if (
+    resultingPreorderLimit !== null &&
+    resultingPreorderLimit < existingPreorderCount
+  ) {
+    const error = new Error(
+      "Pre-order limit cannot be lower than the current pre-order count."
+    );
+
+    error.statusCode = 400;
+    throw error;
+  }
 
   /* ---------------------------------------------------------------------- */
   /* Compare-at price must stay strictly above the effective price           */

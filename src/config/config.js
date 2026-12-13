@@ -200,6 +200,9 @@ const SPEC = {
    * in-memory fake regardless of this value.
    */
   EMAIL_NOTIFICATIONS_ENABLED: { type: 'bool', default: true },
+
+  /* Pre-booking kill switch ------------------------------------------------ */
+  PREORDER_ENABLED: { type: 'bool', default: false },
 }
 
 /* -------------------------------------------------------------------------- */
@@ -631,6 +634,9 @@ const config = {
 
   /* Outbound email master switch */
   EMAIL_NOTIFICATIONS_ENABLED: resolved.EMAIL_NOTIFICATIONS_ENABLED,
+
+  /* Pre-booking kill switch */
+  PREORDER_ENABLED: resolved.PREORDER_ENABLED,
 }
 
 export { ConfigError }
