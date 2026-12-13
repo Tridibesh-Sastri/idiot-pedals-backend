@@ -34,10 +34,40 @@ const createOrder = async ({
   acknowledgePreorder = false,
 }) => {
   // --------------------------------------------------
-  // 1. Load all requested products
+  // 1. Merge duplicate productId lines & load products
   // --------------------------------------------------
 
-  const productIds = items.map((item) => item.productId);
+  const mergedByProductId = new Map();
+  for (const requestedItem of items) {
+    const key = requestedItem.productId.toString();
+    const qty = requestedItem.quantity;
+
+    if (
+      !Number.isSafeInteger(qty) ||
+      qty < 1 ||
+      qty > MAX_ITEM_QUANTITY
+    ) {
+      const error = new Error(
+        `Quantity must be a whole number between 1 and ${MAX_ITEM_QUANTITY}.`
+      );
+      error.statusCode = 400;
+      error.code = "INVALID_QUANTITY";
+      throw error;
+    }
+
+    const existing = mergedByProductId.get(key);
+    if (existing) {
+      existing.quantity += qty;
+    } else {
+      mergedByProductId.set(key, {
+        productId: requestedItem.productId,
+        quantity: qty,
+      });
+    }
+  }
+
+  const normalizedItems = Array.from(mergedByProductId.values());
+  const productIds = normalizedItems.map((item) => item.productId);
 
   const products = await Product.find({
     _id: { $in: productIds },
@@ -65,7 +95,7 @@ const createOrder = async ({
   // Any price the client may have sent is never read — it is not part of the
   // line-item contract at all.
 
-  for (const requestedItem of items) {
+  for (const requestedItem of normalizedItems) {
     const product = productMap.get(
       requestedItem.productId.toString()
     );

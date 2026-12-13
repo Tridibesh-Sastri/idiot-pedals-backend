@@ -421,4 +421,81 @@ describe("Pre-booking Step 3: createOrder and validators", () => {
     assert.equal(res.json.order.orderType, "standard");
     assert.equal(res.json.order.payment.method, "cod");
   });
+
+  test("duplicate productId lines are merged: 10 lines of qty 5 for pre-order hits PREORDER_QTY_EXCEEDED", async () => {
+    const { token } = await nextUser();
+    const product = await createProduct({ preorderLimit: 100, preorderCount: 0 });
+    const items = Array.from({ length: 10 }, () => ({
+      productId: String(product._id),
+      quantity: 5,
+    }));
+
+    const res = await request("/api/order", {
+      method: "POST",
+      token,
+      body: orderPayload(items),
+    });
+
+    assert.equal(res.status, 400, res.text);
+    assert.equal(res.json.code, "PREORDER_QTY_EXCEEDED");
+
+    const fresh = await productModel.findById(product._id).lean();
+    assert.equal(fresh.preorderCount, 0);
+  });
+
+  test("duplicate productId lines on standard product merge quantities and sameItems reuse works", async () => {
+    const { token } = await nextUser();
+    const stdProd = await createProduct({ status: "active", stock: 10, allowPreorder: false });
+
+    const first = await request("/api/order", {
+      method: "POST",
+      token,
+      body: orderPayload(
+        [
+          { productId: String(stdProd._id), quantity: 2 },
+          { productId: String(stdProd._id), quantity: 3 },
+        ],
+        { acknowledgePreorder: undefined }
+      ),
+    });
+
+    assert.equal(first.status, 201, first.text);
+    assert.equal(first.json.order.items.length, 1);
+    assert.equal(first.json.order.items[0].quantity, 5);
+
+    const afterFirst = await productModel.findById(stdProd._id).lean();
+    assert.equal(afterFirst.reservedStock, 5);
+
+    // Retry with single merged line reuses the same open order
+    const retryMerged = await request("/api/order", {
+      method: "POST",
+      token,
+      body: orderPayload(
+        [{ productId: String(stdProd._id), quantity: 5 }],
+        { acknowledgePreorder: undefined }
+      ),
+    });
+    assert.equal(retryMerged.status, 201, retryMerged.text);
+    assert.equal(retryMerged.json.order._id, first.json.order._id);
+    assert.equal(retryMerged.json.order.reused, true);
+
+    // Retry with duplicate lines also reuses the same open order
+    const retryDup = await request("/api/order", {
+      method: "POST",
+      token,
+      body: orderPayload(
+        [
+          { productId: String(stdProd._id), quantity: 1 },
+          { productId: String(stdProd._id), quantity: 4 },
+        ],
+        { acknowledgePreorder: undefined }
+      ),
+    });
+    assert.equal(retryDup.status, 201, retryDup.text);
+    assert.equal(retryDup.json.order._id, first.json.order._id);
+    assert.equal(retryDup.json.order.reused, true);
+
+    const afterRetries = await productModel.findById(stdProd._id).lean();
+    assert.equal(afterRetries.reservedStock, 5);
+  });
 });
