@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import mongoose from "mongoose";
 
+import config from "../config/config.js";
 import Product from "../models/product.model.js";
 import Order from "../models/order.model.js";
 import {
@@ -15,6 +16,7 @@ import {
 
 /** Mirrors the order line quantity bounds enforced by the schema. */
 const MAX_ITEM_QUANTITY = 100;
+const PREORDER_MAX_QTY_PER_LINE = 5;
 
 const generateOrderNumber = () => {
   const timestamp = Date.now().toString(36).toUpperCase();
@@ -29,6 +31,7 @@ const createOrder = async ({
   paymentMethod,
   customer,
   shippingAddress,
+  acknowledgePreorder = false,
 }) => {
   // --------------------------------------------------
   // 1. Load all requested products
@@ -50,6 +53,9 @@ const createOrder = async ({
   const orderItems = [];
 
   let subtotalMinor = 0;
+  let hasStandard = false;
+  let hasPreorder = false;
+  const preorderItemsInfo = [];
 
   // --------------------------------------------------
   // 2. Build authoritative line items
@@ -70,16 +76,6 @@ const createOrder = async ({
       );
 
       error.statusCode = 404;
-
-      throw error;
-    }
-
-    if (product.status !== "active") {
-      const error = new Error(
-        `Product "${product.name}" is not available for purchase.`
-      );
-
-      error.statusCode = 409;
 
       throw error;
     }
@@ -105,6 +101,58 @@ const createOrder = async ({
       throw error;
     }
 
+    const isPreorderEligible =
+      config.PREORDER_ENABLED &&
+      product.status === "out_of_stock" &&
+      product.allowPreorder === true;
+
+    if (isPreorderEligible) {
+      if (quantity > PREORDER_MAX_QTY_PER_LINE) {
+        const error = new Error(
+          `Pre-order quantity for "${product.name}" cannot exceed ${PREORDER_MAX_QTY_PER_LINE}.`
+        );
+        error.statusCode = 400;
+        error.code = "PREORDER_QTY_EXCEEDED";
+        throw error;
+      }
+
+      const currentPreorderCount = product.preorderCount ?? 0;
+      if (
+        product.preorderLimit !== null &&
+        product.preorderLimit !== undefined &&
+        currentPreorderCount + quantity > product.preorderLimit
+      ) {
+        const error = new Error(
+          `Product "${product.name}" has reached its pre-order limit.`
+        );
+        error.statusCode = 409;
+        error.code = "PREORDER_UNAVAILABLE";
+        throw error;
+      }
+
+      hasPreorder = true;
+      const estimate =
+        typeof product.preorderEstimate === "string"
+          ? product.preorderEstimate.trim()
+          : "";
+      preorderItemsInfo.push({
+        productId: String(product._id),
+        name: product.name,
+        estimate,
+      });
+    } else {
+      if (product.status !== "active") {
+        const error = new Error(
+          `Product "${product.name}" is not available for purchase.`
+        );
+
+        error.statusCode = 409;
+
+        throw error;
+      }
+      hasStandard = true;
+    }
+
     const unitPriceMinor = toMinor(product.price);
     const itemTotalMinor = multiplyMinor(unitPriceMinor, quantity);
 
@@ -125,8 +173,61 @@ const createOrder = async ({
         amountMinor: itemTotalMinor,
         currency: product.currency,
       },
+      ...(isPreorderEligible &&
+      typeof product.preorderEstimate === "string" &&
+      product.preorderEstimate.trim()
+        ? { preorderEstimate: product.preorderEstimate.trim() }
+        : {}),
     });
   }
+
+  if (hasStandard && hasPreorder) {
+    const error = new Error(
+      "Standard in-stock items and pre-order items cannot be mixed in the same order."
+    );
+    error.statusCode = 409;
+    error.code = "MIXED_CART_NOT_ALLOWED";
+    throw error;
+  }
+
+  const orderType = hasPreorder ? "preorder" : "standard";
+
+  if (orderType === "preorder") {
+    if (paymentMethod !== "razorpay") {
+      const error = new Error(
+        "Pre-orders require full upfront payment via Razorpay."
+      );
+      error.statusCode = 400;
+      error.code = "PREORDER_REQUIRES_PREPAYMENT";
+      throw error;
+    }
+
+    if (acknowledgePreorder !== true) {
+      const summary = preorderItemsInfo
+        .map((entry) =>
+          entry.estimate ? `${entry.name} (${entry.estimate})` : entry.name
+        )
+        .join(", ");
+      const error = new Error(
+        `Pre-order acknowledgement is required for: ${summary}.`
+      );
+      error.statusCode = 409;
+      error.code = "PREORDER_ACK_REQUIRED";
+      error.products = preorderItemsInfo;
+      throw error;
+    }
+  }
+
+  const preorderEstimateSnapshot =
+    orderType === "preorder"
+      ? [
+          ...new Set(
+            preorderItemsInfo
+              .map((entry) => entry.estimate)
+              .filter(Boolean)
+          ),
+        ].join(" | ")
+      : "";
 
   // --------------------------------------------------
   // 3. Calculate order-level pricing (integer paise)
@@ -154,7 +255,7 @@ const createOrder = async ({
       stockReservedAt: { $ne: null },
       stockReleasedAt: null,
     })
-      .select("_id orderNumber items shippingAddress stockReservedAt")
+      .select("_id orderNumber orderType items shippingAddress stockReservedAt preorder")
       .lean();
 
     const sameItems = (existing, wanted) =>
@@ -181,11 +282,13 @@ const createOrder = async ({
     }));
 
     for (const open of openOrders) {
+      const openOrderType = open.orderType ?? "standard";
       if (
+        openOrderType === orderType &&
         sameItems(open.items ?? [], wantedItems) &&
         sameAddress(open.shippingAddress, shippingAddress)
       ) {
-        // Identical checkout: hand back the order that already holds the stock.
+        // Identical checkout: hand back the order that already holds the stock/slot.
         return { ...open, reused: true };
       }
     }
@@ -218,7 +321,7 @@ const createOrder = async ({
   // this call is released before the error propagates.
 
   const reserved = await holdOrderInventory({
-    orderType: "standard",
+    orderType,
     items: orderItems.map((item) => ({
       productId: item.productId,
       quantity: item.quantity,
@@ -236,6 +339,12 @@ const createOrder = async ({
       orderNumber: generateOrderNumber(),
 
       userId,
+
+      orderType,
+
+      ...(orderType === "preorder"
+        ? { preorder: { estimate: preorderEstimateSnapshot } }
+        : {}),
 
       items: orderItems,
 
@@ -266,10 +375,9 @@ const createOrder = async ({
     });
   } catch (error) {
     /*
-     * The order did not persist, so the reservation must not be held. Without
-     * this the unit would stay reserved until the expiry job ran.
+     * The order did not persist, so the reservation/hold must not be held.
      */
-    await releaseOrderInventory({ orderType: "standard", items: reserved });
+    await releaseOrderInventory({ orderType, items: reserved });
 
     throw error;
   }

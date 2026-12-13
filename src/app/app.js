@@ -332,6 +332,8 @@ app.use((err, req, res, next) => {
                 statusCode === 500
                     ? 'Internal server error'
                     : err.message,
+            ...(statusCode !== 500 && err.code ? { code: err.code } : {}),
+            ...(statusCode !== 500 && err.products ? { products: err.products } : {}),
             requestId: req.id,
         })
     }
@@ -339,6 +341,8 @@ app.use((err, req, res, next) => {
     return res.status(statusCode).json({
         success: false,
         message: err.message || 'Internal server error',
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.products ? { products: err.products } : {}),
         requestId: req.id,
         // Omitted unless explicitly opted in via DEBUG_EXPOSE_STACK.
         ...(exposeStack ? { stack: err.stack } : {}),

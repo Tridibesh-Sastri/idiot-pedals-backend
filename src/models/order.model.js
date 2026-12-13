@@ -162,6 +162,12 @@ const orderItemSchema = new mongoose.Schema(
       type: moneySchema,
       required: true,
     },
+
+    preorderEstimate: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
   },
   { _id: false, strict: true }
 );
@@ -327,6 +333,28 @@ const orderSchema = new mongoose.Schema(
       ],
       default: "pending",
       index: true,
+    },
+
+    orderType: {
+      type: String,
+      enum: ["standard", "preorder"],
+      default: "standard",
+      index: true,
+    },
+
+    preorder: {
+      type: new mongoose.Schema(
+        {
+          estimate: {
+            type: String,
+            trim: true,
+            default: "",
+            maxlength: 500,
+          },
+        },
+        { _id: false, strict: true }
+      ),
+      default: undefined,
     },
 
     /*

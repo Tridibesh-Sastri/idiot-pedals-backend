@@ -13,6 +13,7 @@ const createOrder = async (req, res, next) => {
       paymentMethod: req.body.paymentMethod,
       customer: req.body.customer,
       shippingAddress: req.body.shippingAddress,
+      acknowledgePreorder: req.body.acknowledgePreorder,
     });
 
     return res.status(201).json({

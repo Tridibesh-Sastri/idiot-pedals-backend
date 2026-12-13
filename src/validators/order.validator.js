@@ -19,6 +19,11 @@ export const createOrderValidator = [
     .isIn(["razorpay", "cod"])
     .withMessage("Payment method must be razorpay or cod."),
 
+  body("acknowledgePreorder")
+    .optional()
+    .isBoolean({ strict: true })
+    .withMessage("acknowledgePreorder must be a boolean."),
+
   body("customer.name")
     .trim()
     .notEmpty()
