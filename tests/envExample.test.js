@@ -23,7 +23,6 @@ const QUOTE_SINGLE = String.fromCharCode(39)
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const serverRoot = path.resolve(here, '..')
-const clientRoot = path.resolve(serverRoot, '..', 'client')
 
 const declaredNames = (source) =>
   source
@@ -47,7 +46,6 @@ const configNames = [...specSource.matchAll(/^ {2}([A-Z][A-Z0-9_]*):\s*\{/gm)].m
 
 const serverExample = fs.readFileSync(path.join(serverRoot, '.env.example'), 'utf8')
 const serverExampleNames = declaredNames(serverExample)
-const clientExample = fs.readFileSync(path.join(clientRoot, '.env.example'), 'utf8')
 
 const stripQuotes = (value) =>
   value.split(QUOTE_DOUBLE).join('').split(QUOTE_SINGLE).join('').trim()
@@ -111,17 +109,5 @@ describe('env examples match the code', () => {
     assert.match(serverExample, /LOCAL DEVELOPMENT VALUES/)
     assert.match(serverExample, /PRODUCTION VALUES/)
     assert.match(serverExample, /EMAIL_NOTIFICATIONS_ENABLED/)
-  })
-
-  test('client/.env.example mentions only the allowed VITE_ variables', () => {
-    const viteNames = [...new Set(clientExample.match(/VITE_[A-Z0-9_]+/g) ?? [])].sort()
-
-    assert.deepEqual(viteNames, ['VITE_API_BASE_URL', 'VITE_API_PROXY_TARGET', 'VITE_RAZORPAY_KEY_ID'])
-  })
-
-  test('client/.env.example explains the proxy, the /api suffix and the secret rule', () => {
-    assert.match(clientExample, /proxy/i)
-    assert.match(clientExample, /end with \/api|must end with \/api/i)
-    assert.match(clientExample, /never put the razorpay key secret here/i)
   })
 })

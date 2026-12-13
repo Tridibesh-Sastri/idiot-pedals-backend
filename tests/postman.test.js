@@ -24,10 +24,9 @@ import { fileURLToPath } from 'node:url'
 import app from '../src/app/app.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const repoRoot = path.resolve(here, '..', '..')
 const serverRoot = path.resolve(here, '..')
-const collectionPath = path.join(repoRoot, 'Idiot Pedals.postman_collection.json')
-const environmentPath = path.join(repoRoot, 'Idiot Pedals.postman_environment.example.json')
+const collectionPath = path.join(serverRoot, 'docs', 'postman_collection.json')
+const environmentPath = path.join(serverRoot, 'docs', 'postman_environment.example.json')
 
 const collection = JSON.parse(fs.readFileSync(collectionPath, 'utf8'))
 
